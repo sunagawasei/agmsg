@@ -17,6 +17,7 @@ commands:
     status --json                          machine-readable status
   delivery [status|agmsgd|monitor|turn|both|off]   how messages reach this agent
   plugin list|install|update|remove|trust|untrust   manage plugin drivers
+  review-status <claude|codex> <session> <codex-home>   local review status (JSON)
   --version                                 print the installed version
   help                                      show this message
 
@@ -25,6 +26,10 @@ USAGE
 }
 
 case "${1:-}" in
+  review-status)
+    shift
+    exec bash "$SCRIPT_DIR/review-status.sh" "$@"
+    ;;
   daemon)
     shift
     exec bash "$SCRIPT_DIR/daemon.sh" "$@"

@@ -241,12 +241,28 @@ fi
 # storage_send re-inits its schema idempotently before writing, which subsumes the
 # #114 concurrent first-write race the old path retried around (a process seeing
 # the DB file before the table exists just creates it).
-if ! SENT_EVENT_ID="$(storage_send "$TEAM" "$FROM" "$TO" "$BODY")" || [ -z "$SENT_EVENT_ID" ]; then
+AGMSG_REVIEW_ATTEMPT=""
+if [[ "$BODY" == *'[agmsg-review:'* && ( "$_AGMSG_STORAGE_LOADED" = sqlite || "$_AGMSG_STORAGE_LOADED" = jsonl ) ]]; then
+  source "$SCRIPT_DIR/lib/instance-id.sh"
+  source "$SCRIPT_DIR/lib/review-status.sh"
+  agmsg_review_send_begin "$BODY" "$TEAM" "$FROM" "$TO" 2>/dev/null || true
+fi
+SEND_ARGS=("$TEAM" "$FROM" "$TO" "$BODY")
+if [ -n "$AGMSG_REVIEW_ATTEMPT" ]; then
+  SEND_ARGS+=("$AGMSG_REVIEW_ATTEMPT")
+fi
+if ! SENT_EVENT_ID="$(storage_send "${SEND_ARGS[@]}")" || [ -z "$SENT_EVENT_ID" ]; then
+  if [ -n "$AGMSG_REVIEW_ATTEMPT" ]; then
+    agmsg_review_send_end "$AGMSG_REVIEW_ATTEMPT" "" 2>/dev/null || true
+  fi
   echo "send: could not confirm the message to $TO in team $TEAM was stored (the storage driver reported a failure; its own error, if any, is above). Check history before resending." >&2
   exit 1
 fi
 # The generic per-type message plug below keys on this id.
 MSG_ID="$SENT_EVENT_ID"
+if [ -n "$AGMSG_REVIEW_ATTEMPT" ]; then
+  agmsg_review_send_end "$AGMSG_REVIEW_ATTEMPT" "$MSG_ID" 2>/dev/null || true
+fi
 
 echo "Sent to $TO in team $TEAM"
 

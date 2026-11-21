@@ -27,6 +27,9 @@ case "$cmd" in
   settle)
     agmsg_inflight_settle "$@"
     ;;
+  started)
+    agmsg_review_turn working "$(agmsg_inflight_path "$1" "$2" "$3" "$4")"
+    ;;
   compensate)
     agmsg_inflight_compensate "$(agmsg_inflight_path "$1" "$2" "$3" "$4")"
     ;;

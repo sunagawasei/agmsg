@@ -102,6 +102,11 @@ Every record carries `id` (UUIDv7 for new writes, an opaque string for legacy
 ids) and `at` (ISO-8601 UTC). `storage_send` prints the new message's `id` on a
 single line. The `watch_*` pair is defined in §2.2.
 
+The built-in SQLite and JSONL drivers also accept a fifth argument with a
+caller-generated UUIDv7 for a tracked review message. This lets a bridge
+correlate a committed message it consumes while the sender is still returning
+from storage. External drivers continue to receive the four required arguments.
+
 `storage_store_exists` answers — by exit code, 0 if a store is already present and
 non-trivially initialized, non-zero otherwise — **without creating one**. A read
 call-site (inbox / history) uses it to say "no messages yet" in a project that has

@@ -212,7 +212,11 @@ storage_sync_reprocess() {
 storage_send() {
   _JSONL_TEAM="$1"
   local team="$1" from="$2" to="$3" body="$4"
-  local id at line; id="$(compat_uuid7)"; at="$(_jsonl_now)"
+  local id="${5:-}" at line
+  if [ -z "$id" ]; then
+    id="$(compat_uuid7)" || return 1
+  fi
+  at="$(_jsonl_now)"
   _jsonl_init_file
   line="$(jq -nc --arg id "$id" --arg team "$team" --arg from "$from" \
     --arg to "$to" --arg body "$body" --arg at "$at" \

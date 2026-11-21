@@ -2049,6 +2049,15 @@ class CodexBridge {
         runtimeWorkspaceRoots: this.opts.workspaceRoots,
       });
       console.error(`codex-bridge: started turn on thread ${this.threadId}`);
+      if (hasConsumption && !this.inFlightTurnEnded) {
+        const generation = this.pidStartToken();
+        if (generation) {
+          for (const pair of consumption.pairs) {
+            if (pair.name !== "codex-review") continue;
+            this.inflightCli("started", pair.team, pair.name, String(this.activeTurnEpoch), generation);
+          }
+        }
+      }
       // Bound how long we treat the turn as active. The real app-server may
       // never send turn/completed; the watchdog (and thread/status idle) drive
       // onTurnEnded so detection re-arms instead of sleeping forever. See #41.

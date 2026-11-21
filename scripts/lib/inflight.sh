@@ -25,6 +25,8 @@ fi
 AGMSG_INFLIGHT_VERSION=1
 AGMSG_INFLIGHT_MAX_SENDERS=31
 
+source "$_agmsg_inflight_lib_dir/review-status.sh"
+
 _agmsg_inflight_genkey() {
   local digest=""
   if command -v openssl >/dev/null 2>&1; then
@@ -247,6 +249,7 @@ agmsg_inflight_write() {
 agmsg_inflight_settle() {
   local team="$1" name="$2" epoch="$3" start="$4" path
   path="$(agmsg_inflight_path "$team" "$name" "$epoch" "$start")" || return 0
+  agmsg_review_turn unknown "$path" 2>/dev/null || true
   rm -f -- "$path" 2>/dev/null || true
 }
 
@@ -366,9 +369,11 @@ _agmsg_inflight_send_or_queue() {
 # outbox. Duplicate notices are allowed.
 agmsg_inflight_compensate() {
   local path="$1" prefix notice i sender ids body persisted=1
-  local log_team log_worker
-  agmsg_inflight_read "$path" || return 1
+  local log_team log_worker review_state=interrupted
   prefix="${AGMSG_INFLIGHT_PREFIX:-turn interrupted}"
+  [ "$prefix" != "turn outcome unknown" ] || review_state=unknown
+  agmsg_review_turn "$review_state" "$path" 2>/dev/null || true
+  agmsg_inflight_read "$path" || return 1
   notice="${AGMSG_INFLIGHT_NOTICE:-the worker ended before the turn settled}"
   i=0
   while [ "$i" -lt "${#AGMSG_INFLIGHT_SENDERS[@]}" ]; do

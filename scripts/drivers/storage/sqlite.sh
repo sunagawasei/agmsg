@@ -369,7 +369,10 @@ storage_send() {
   local id at db
   # id generation failure must not fall through to an id='' INSERT (silently
   # undeliverable row); fail the same way a SQL error here already does.
-  id="$(_sqlite_uuid7)" || return 1
+  id="${5:-}"
+  if [ -z "$id" ]; then
+    id="$(_sqlite_uuid7)" || return 1
+  fi
   at="$(_sqlite_now)"; db="$(_sqlite_db "$team")"
   local insert; insert="$(_sqlite_message_sent_sql "$team" "$from" "$to" "$body" "$id" "$at")"
   # Try the INSERT first and only fall back to storage_init on failure (the #114
