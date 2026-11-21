@@ -640,6 +640,31 @@ agmsg_sqlite_mem() {
   sqlite3 :memory: "$@" | tr -d '\r'
 }
 
+
+# UUIDv7: 48-bit ms timestamp + version/variant + random, generated entirely by
+# sqlite3 — the sandbox this runs in has no usable python3 or /dev/urandom.
+# Fails (non-zero, no output) unless the result is a well-formed v7, so a caller
+# can refuse to write a row with an empty id.
+agmsg_sqlite_uuid7() {
+  local out
+  out="$(agmsg_sqlite ':memory:' "
+    WITH t AS (
+      SELECT printf('%012x', CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)) AS ms,
+             lower(hex(randomblob(9))) AS r
+    )
+    SELECT substr(ms,1,8) || '-' || substr(ms,9,4) || '-7' || substr(r,1,3) || '-' ||
+           substr('89ab', (random() & 3) + 1, 1) || substr(r,4,3) || '-' || substr(r,7,12)
+    FROM t;
+  " 2>/dev/null | tr -d '\r\n')"
+  case "$out" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-7[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+      printf '%s\n' "$out"
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 # agmsg_sql_readfile_path lives in lib/sqlpath.sh — one definition, so the rule
 # "a path bound for SQL goes through this function" has one answer. It used to
 # be defined here and again in hooks-json.sh, and a third caller wrote its own

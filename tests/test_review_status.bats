@@ -99,6 +99,9 @@ reserve_turn() {
   cat >> "$SCRIPTS/lib/instance-id.sh" <<'EOF'
 agmsg_pid_start_token() { return 1; }
 EOF
+  cat >> "$SCRIPTS/lib/compat.sh" <<'EOF'
+compat_uuid7() { return 1; }
+EOF
   send_packet codex-review finding-triage relay
   [ "$(state)" = waiting ]
   bash "$SCRIPTS/agmsg" review-status codex "$CODEX_THREAD_ID" "$CODEX_HOME" |

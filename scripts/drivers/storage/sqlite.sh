@@ -73,30 +73,6 @@ _sqlite_exec_stdin() {
   printf '%s\n' "$2" | agmsg_sqlite -bail -batch "$1"
 }
 
-# UUIDv7: 48-bit ms timestamp + version/variant + random, generated entirely by
-# sqlite3 — the sandbox this runs in has no usable python3 or /dev/urandom.
-# Fails (non-zero, no output) unless the result is a well-formed v7, so a caller
-# can refuse to write a row with an empty id.
-_sqlite_uuid7() {
-  local out
-  out="$(agmsg_sqlite ':memory:' "
-    WITH t AS (
-      SELECT printf('%012x', CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)) AS ms,
-             lower(hex(randomblob(9))) AS r
-    )
-    SELECT substr(ms,1,8) || '-' || substr(ms,9,4) || '-7' || substr(r,1,3) || '-' ||
-           substr('89ab', (random() & 3) + 1, 1) || substr(r,4,3) || '-' || substr(r,7,12)
-    FROM t;
-  " 2>/dev/null | tr -d '\r\n')"
-  case "$out" in
-    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-7[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
-      printf '%s\n' "$out"
-      return 0
-      ;;
-  esac
-  return 1
-}
-
 # IN (...) list of "team:agent" pairs.
 _sqlite_pair_in() {
   local out="" p t a
@@ -371,7 +347,7 @@ storage_send() {
   # undeliverable row); fail the same way a SQL error here already does.
   id="${5:-}"
   if [ -z "$id" ]; then
-    id="$(_sqlite_uuid7)" || return 1
+    id="$(agmsg_sqlite_uuid7)" || return 1
   fi
   at="$(_sqlite_now)"; db="$(_sqlite_db "$team")"
   local insert; insert="$(_sqlite_message_sent_sql "$team" "$from" "$to" "$body" "$id" "$at")"
@@ -418,7 +394,7 @@ storage_read_cursor_consume() {
   db="$(_sqlite_db "$team")"; tl="$(_sqlite_lit "$team")"; al="$(_sqlite_lit "$agent")"
   at="$(_sqlite_now)"
   for id in "$@"; do
-    local mid; mid="$(_sqlite_uuid7)" || { echo runtime_error; return 13; }
+    local mid; mid="$(agmsg_sqlite_uuid7)" || { echo runtime_error; return 13; }
     sql="$sql
       INSERT INTO events(type,id,team,agent,msg_id,at)
       SELECT 'message_read','$(_sqlite_lit "$mid")','$tl','$al',
