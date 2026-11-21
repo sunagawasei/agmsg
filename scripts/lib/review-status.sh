@@ -114,7 +114,10 @@ agmsg_review_send_begin() {
   [ -f "$(_agmsg_review_db)" ] || return 0
   local generation a
   a="$(compat_uuid7)" && _agmsg_review_uuid "$a" || return 1
-  generation="$(agmsg_pid_start_token "$$")" || return 1
+  # Sandboxed senders may be unable to inspect the process. Only the transient
+  # sending display needs that proof. Use the storage acknowledgement to
+  # advance the attempt even without a process witness.
+  generation="$(agmsg_pid_start_token "$$")" || generation=""
   AGMSG_REVIEW_ATTEMPT="$(_agmsg_review_sql "
     BEGIN IMMEDIATE;
     $registration

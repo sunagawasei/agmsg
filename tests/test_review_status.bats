@@ -93,3 +93,16 @@ reserve_turn() {
   agmsg_inflight_settle workflow codex-review 1 "$stamp"
   [ "$(state)" = waiting ]
 }
+
+@test "sandboxed senders still record relay and result after storage acknowledges" {
+  send_packet owner codex-review request
+  cat >> "$SCRIPTS/lib/instance-id.sh" <<'EOF'
+agmsg_pid_start_token() { return 1; }
+EOF
+  send_packet codex-review finding-triage relay
+  [ "$(state)" = waiting ]
+  bash "$SCRIPTS/agmsg" review-status codex "$CODEX_THREAD_ID" "$CODEX_HOME" |
+    jq -e '.to == "finding-triage"'
+  send_packet finding-triage owner result
+  [ "$(state)" = result ]
+}
