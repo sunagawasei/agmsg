@@ -114,7 +114,8 @@ alice_notices() {
   start_bridge
   local mid
   bash "$SCRIPTS/send.sh" team alice worker "doomed" >/dev/null
-  mid="$(sqlite3 "$TEST_SKILL_DIR/db/messages.db" "SELECT id FROM messages WHERE team='team' AND to_agent='worker';")"
+  mid="$(bash "$SCRIPTS/inbox.sh" team worker --format ids | cut -d $'\x1f' -f 1)"
+  [ -n "$mid" ]
   # The reader must see the message before the mark, or a zero after it proves nothing.
   [ "$(unread_count)" -eq 1 ]
   bash "$SCRIPTS/inbox.sh" team worker --mark-read-ids "$mid" >/dev/null
@@ -294,7 +295,8 @@ STUB
 @test "unread-count reports zero only after a verified mark-read" {
   local mid
   bash "$SCRIPTS/send.sh" team alice worker "please do this" >/dev/null
-  mid="$(sqlite3 "$TEST_SKILL_DIR/db/messages.db" "SELECT id FROM messages WHERE team='team' AND to_agent='worker';")"
+  mid="$(bash "$SCRIPTS/inbox.sh" team worker --format ids | cut -d $'\x1f' -f 1)"
+  [ -n "$mid" ]
   run bash "$SCRIPTS/inflight.sh" unread-count team worker "$mid"
   [ "$status" -eq 0 ]
   [ "$output" = "1" ]
