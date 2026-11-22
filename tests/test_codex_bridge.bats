@@ -1928,6 +1928,43 @@ EOF
   [ "${#leftover[@]}" -eq 0 ]
 }
 
+@test "Codex bridge marks a tagged request working for a non-review worker" {
+  local loop=87654321-0000-4000-8000-0123456789ab
+  export CODEX_THREAD_ID=12345678-0000-4000-8000-0123456789ab
+  export CODEX_HOME="$TEST_SKILL_DIR/collaboration-codex"
+  mkdir -p "$CODEX_HOME"
+  CODEX_HOME="$(cd "$CODEX_HOME" && pwd -P)"
+  bash "$SCRIPTS/send.sh" team bob alice "[agmsg-work:$loop:request]" --force >/dev/null
+
+  run node - "$TYPES/codex/codex-bridge.js" "$PROJ" "$SCRIPTS/agmsg" <<'NODE'
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { CodexBridge } = require(process.argv[2]);
+const bridge = new CodexBridge({
+  project: process.argv[3],
+  type: "codex",
+  requestTimeoutMs: 0,
+  turnTimeout: 0,
+  maxWakes: 0,
+  inlineInbox: true,
+}, [{ team: "team", name: "alice" }]);
+bridge.threadId = "research-thread";
+bridge.threadIdle = true;
+bridge.pendingWake = true;
+bridge.client = { request: async (method) => assert.equal(method, "turn/start") };
+
+(async () => {
+  await bridge.tryStartTurn();
+  const status = JSON.parse(execFileSync("bash", [
+    process.argv[4], "review-status", "codex", process.env.CODEX_THREAD_ID, process.env.CODEX_HOME,
+  ], { encoding: "utf8" }));
+  assert.equal(status.state, "working");
+  assert.equal(status.to, "alice");
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+NODE
+  [ "$status" -eq 0 ]
+}
+
 @test "codex-bridge: settling a completed turn drops only the identities whose consumption actually verified" {
   bash "$SCRIPTS/join.sh" team carol codex "$PROJ" >/dev/null
   bash "$SCRIPTS/send.sh" team bob alice "alice consumed ok" >/dev/null

@@ -833,7 +833,7 @@ sys.exit(os.WEXITSTATUS(status))
       < "$PROMPT_FILE" > "$STDOUT_FILE" 2> "$STDERR_FILE" 19>&- &
   fi
   CHILD_PID=$!
-  if [ "$NAME" = finding-triage ] && [ -n "$CURRENT_INFLIGHT_EPOCH" ] && kill -0 "$CHILD_PID" 2>/dev/null; then
+  if [ -n "$CURRENT_INFLIGHT_EPOCH" ] && kill -0 "$CHILD_PID" 2>/dev/null; then
     agmsg_review_turn working "$(agmsg_inflight_path "$TEAM" "$NAME" "$CURRENT_INFLIGHT_EPOCH" "$CURRENT_INFLIGHT_START")" "$CHILD_PID" 2>/dev/null || true
   fi
   wait_tracked_pid "$CHILD_PID" turn

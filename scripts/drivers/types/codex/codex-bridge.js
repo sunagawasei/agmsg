@@ -2053,7 +2053,6 @@ class CodexBridge {
         const generation = this.pidStartToken();
         if (generation) {
           for (const pair of consumption.pairs) {
-            if (pair.name !== "codex-review") continue;
             this.inflightCli("started", pair.team, pair.name, String(this.activeTurnEpoch), generation);
           }
         }

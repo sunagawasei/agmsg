@@ -793,6 +793,34 @@ dead_pid() { sleep 0 & local p=$!; wait "$p" 2>/dev/null || true; printf '%s' "$
   [ "$(db_scalar "SELECT COUNT(*) FROM messages WHERE to_agent='worker' AND read_at IS NULL;")" -eq 1 ]
 }
 
+claude_work_request_is_running() {
+  bash "$SCRIPTS/agmsg" review-status claude "$1" |
+    jq -e '.state == "working" and .to == "worker"' >/dev/null
+}
+
+@test "Claude bridge marks a tagged request working for a non-review worker" {
+  local sid=12345678-0000-4000-8000-0123456789ab
+  local loop=87654321-0000-4000-8000-0123456789ab
+  local team="s-$sid" bridge_pid
+  bash "$SCRIPTS/join.sh" "$team" claude claude-code "$PROJ" >/dev/null
+  bash "$SCRIPTS/join.sh" "$team" worker claude-code "$PROJ" >/dev/null
+  CLAUDE_CODE_SESSION_ID="$sid" bash "$SCRIPTS/send.sh" "$team" claude worker \
+    "[agmsg-work:$loop:request]" --force >/dev/null
+
+  FAKE_MODE=barrier-success bash "$TYPES/claude-code/claude-code-bridge.sh" \
+    --project "$PROJ" --team "$team" --name worker --identity-key test-key. \
+    --once --watch-timeout 5 --interval 1 --turn-timeout 20 \
+    > "$TEST_SKILL_DIR/work-request.log" 2>&1 3>&- &
+  bridge_pid=$!
+  test_fixture_register_owned_pid "$bridge_pid"
+  wait_for_file "$CAPTURE/barrier.started"
+  local result=0
+  wait_until 3 claude_work_request_is_running "$sid" || result=$?
+  : > "$CAPTURE/barrier.release"
+  wait "$bridge_pid" || true
+  [ "$result" -eq 0 ]
+}
+
 @test "successful turn settles inflight without a compensation notice" {
   send_to_worker alice hello
   run bridge
