@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local, metadata-only projection of explicitly tagged review packets.
+# Local, metadata-only projection of explicitly tagged collaboration packets.
 [ -z "${_AGMSG_REVIEW_STATUS:-}" ] || return 0
 _AGMSG_REVIEW_STATUS=1
 
@@ -59,13 +59,16 @@ _agmsg_review_uuid() {
 agmsg_review_send_begin() {
   local body="$1" team="$2" from="$3" to="$4" line loop phase
   local client="" sid="" home="" registration="" candidate
-  local format='^\[agmsg-review:([a-fA-F0-9-]+):(request|relay|result)\]$'
+  local format='^\[agmsg-(review|work):([a-fA-F0-9-]+):(request|relay|result)\]$'
   local first="${body%%$'\n'*}" rest="${body#*$'\n'}"
   AGMSG_REVIEW_ATTEMPT=""
   for line in "$first" "${rest%%$'\n'*}"; do
     [[ "$line" =~ $format ]] || continue
-    loop="${BASH_REMATCH[1]}"
-    phase="${BASH_REMATCH[2]}"
+    loop="${BASH_REMATCH[2]}"
+    phase="${BASH_REMATCH[3]}"
+    if [ "${BASH_REMATCH[1]}" = work ]; then
+      phase="work-$phase"
+    fi
     break
   done
   [ -n "${loop:-}" ] && _agmsg_review_uuid "$loop" || return 0
@@ -76,8 +79,12 @@ agmsg_review_send_begin() {
   r="$(_agmsg_review_literal "$to")"
   latest="seq=(SELECT seq FROM review_step WHERE loop=$l ORDER BY seq DESC LIMIT 1)"
   case "$phase" in
-    request)
-      [ "$to" = codex-review ] && [ "$from" != codex-review ] && [ "$from" != finding-triage ] || return 0
+    request|work-request)
+      if [ "$phase" = request ]; then
+        [ "$to" = codex-review ] && [ "$from" != codex-review ] && [ "$from" != finding-triage ] || return 0
+      else
+        [ "$from" != "$to" ] || return 0
+      fi
       [ -z "${CLAUDE_CODE_SESSION_ID:-}" ] || [ -z "${CODEX_THREAD_ID:-}" ] || return 0
       if _agmsg_review_uuid "${CLAUDE_CODE_SESSION_ID:-}"; then
         sid="$CLAUDE_CODE_SESSION_ID"
@@ -102,6 +109,7 @@ agmsg_review_send_begin() {
         *) return 0 ;;
       esac
       candidate="EXISTS (SELECT 1 FROM review_step WHERE $latest AND recipient=$f
+        AND phase IN ('request','relay')
         AND state IN ('sending','waiting','working','unknown'))"
       ;;
     result)
@@ -109,6 +117,11 @@ agmsg_review_send_begin() {
       candidate="owner=$r AND EXISTS (SELECT 1 FROM review_step WHERE $latest AND recipient=$f
         AND phase='relay' AND state IN ('sending','waiting','working','unknown'))"
       ;;
+    work-result)
+      candidate="owner=$r AND EXISTS (SELECT 1 FROM review_step WHERE $latest AND recipient=$f
+        AND phase='work-request' AND state IN ('sending','waiting','working','unknown'))"
+      ;;
+    *) return 0 ;;
   esac
 
   [ -f "$(_agmsg_review_db)" ] || return 0
@@ -134,7 +147,7 @@ agmsg_review_send_end() {
   _agmsg_review_uuid "$attempt" || return 0
   if [ "$message" = "$attempt" ]; then
     _agmsg_review_sql "UPDATE review_step
-      SET state=CASE phase WHEN 'result' THEN 'result' ELSE 'waiting' END, at=unixepoch()
+      SET state=CASE WHEN phase IN ('result','work-result') THEN 'result' ELSE 'waiting' END, at=unixepoch()
       WHERE attempt='$attempt' AND state='sending';"
   else
     # A failed return from storage does not prove that its transaction rolled back.

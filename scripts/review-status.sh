@@ -23,7 +23,7 @@ projection="$(_agmsg_review_sql "
     SELECT id,seq FROM review_loop WHERE client='$client' AND session='$sid'
       AND home=$(_agmsg_review_literal "$home") ORDER BY seq DESC LIMIT 16
   )
-  SELECT json_object('state',s.state,'from',s.sender,'to',s.recipient),
+  SELECT json_object('state',s.state,'from',s.sender,'to',s.recipient,'phase',s.phase),
     s.state, coalesce(s.pid,''), coalesce(s.generation,''), coalesce(s.proof,''),
     s.at>=unixepoch()-3600 AND r.seq=(SELECT max(seq) FROM recent)
   FROM recent r JOIN review_step s ON s.seq=(

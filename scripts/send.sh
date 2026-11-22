@@ -242,7 +242,8 @@ fi
 # #114 concurrent first-write race the old path retried around (a process seeing
 # the DB file before the table exists just creates it).
 AGMSG_REVIEW_ATTEMPT=""
-if [[ "$BODY" == *'[agmsg-review:'* && ( "$_AGMSG_STORAGE_LOADED" = sqlite || "$_AGMSG_STORAGE_LOADED" = jsonl ) ]]; then
+if [[ ( "$BODY" == *'[agmsg-review:'* || "$BODY" == *'[agmsg-work:'* ) &&
+      ( "$_AGMSG_STORAGE_LOADED" = sqlite || "$_AGMSG_STORAGE_LOADED" = jsonl ) ]]; then
   source "$SCRIPT_DIR/lib/instance-id.sh"
   source "$SCRIPT_DIR/lib/review-status.sh"
   agmsg_review_send_begin "$BODY" "$TEAM" "$FROM" "$TO" 2>/dev/null || true

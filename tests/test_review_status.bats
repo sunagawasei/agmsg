@@ -32,13 +32,32 @@ state() {
 }
 
 reserve_turn() {
-  local message
-  message="$(bash "$SCRIPTS/inbox.sh" workflow codex-review --format ids)"
+  local message worker="${1:-codex-review}"
+  message="$(bash "$SCRIPTS/inbox.sh" workflow "$worker" --format ids)"
   message="${message%%$'\x1f'*}"
   stamp="$(agmsg_pid_start_token "$$")"
   printf 'owner\t%s\n' "$message" > "$TEST_SKILL_DIR/consumers"
-  agmsg_inflight_write workflow codex-review codex 1 "$$" "$stamp" "$TEST_SKILL_DIR/consumers"
-  proof="$(agmsg_inflight_path workflow codex-review 1 "$stamp")"
+  agmsg_inflight_write workflow "$worker" codex 1 "$$" "$stamp" "$TEST_SKILL_DIR/consumers"
+  proof="$(agmsg_inflight_path workflow "$worker" 1 "$stamp")"
+}
+
+@test "a tagged work request tracks an arbitrary worker through its own reply" {
+  bash "$SCRIPTS/join.sh" workflow research-worker codex "$TEST_SKILL_DIR/project" >/dev/null
+  bash "$SCRIPTS/send.sh" workflow owner research-worker "$(printf '[research]\n[agmsg-work:%s:request]' "$loop")" --force
+  [ "$(state)" = waiting ]
+  reserve_turn research-worker
+  agmsg_review_turn working "$proof"
+  [ "$(state)" = working ]
+  bash "$SCRIPTS/send.sh" workflow finding-triage owner "[agmsg-work:$loop:result]" --force
+  [ "$(state)" = working ]
+  bash "$SCRIPTS/send.sh" workflow research-worker finding-triage "[agmsg-work:$loop:result]" --force
+  [ "$(state)" = working ]
+  send_packet finding-triage owner result
+  [ "$(state)" = working ]
+  bash "$SCRIPTS/send.sh" workflow research-worker owner "[agmsg-work:$loop:result]" --force
+  [ "$(state)" = result ]
+  agmsg_inflight_settle workflow research-worker 1 "$stamp"
+  [ "$(state)" = result ]
 }
 
 @test "SQLite tracked request and relay stay scoped to the sender session" {
