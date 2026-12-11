@@ -1,99 +1,72 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+## 概要
 
-## What this project is
+agmsg はローカル SQLite を共有して CLI AI エージェント (Claude Code / Codex / Cursor) 間でメッセージをやり取りするツール。デーモン・ネットワーク・ブローカーは不要で、必須依存は `bash` と `sqlite3` のみ。
 
-agmsg is a cross-agent messaging primitive — CLI AI agents (Claude Code, Codex, Cursor) exchange messages through a shared local SQLite database. No daemon, no network, no broker. The only required dependencies are `bash` and `sqlite3`.
-
-## Commands
+## コマンド
 
 ```bash
-# Run the full test suite (primary CI signal)
+# 全テスト実行 (CI の主要チェック。BATS 未導入なら npm install -g bats)
 bats tests/
+bats tests/test_messaging.bats       # 単一ファイル
+bats --filter "send" tests/          # パターン指定
 
-# Run a single test file
-bats tests/test_messaging.bats
-
-# Run tests matching a pattern
-bats --filter "send" tests/
-
-# Check the installed version (git-describe string)
-./scripts/version.sh
-
-# Bump and sync the version string across files
-./scripts/release/sync-version.sh
+# バージョン確認・同期
+./scripts/version.sh                 # git-describe 文字列を確認
+./scripts/release/sync-version.sh    # VERSION の値を関連ファイルへ反映
 ```
 
-> Tests use BATS (Bash Automated Testing System). Install with `npm install -g bats` if missing. The CI workflow also shows the exact install commands used on each runner.
+## 3 軸ドライバモデル
 
-## Architecture: the 3-axis driver model
+直交する 3 つの軸にそれぞれ 1 つの有効なドライバを割り当てる。すべての組み合わせが有効。
 
-agmsg has three orthogonal **axes**, each with exactly one active **driver** at a time:
-
-| Axis | What it abstracts | Bundled drivers |
+| 軸 | 抽象化対象 | 同梱ドライバ |
 |---|---|---|
-| **storage** | Where messages and team state live | `sqlite` (default; `jsonl-duckdb` is spec-only — see `docs/spec/`, no bundled implementation) |
-| **agent** | Per-runtime hook formats and settings locations | `scripts/drivers/types/` の3種: `claude-code`, `codex`, `cursor` |
-| **delivery** | How a recipient is notified | `monitor`, `turn`, `both`, `off` |
+| **storage** | メッセージとチーム状態の保存先 | `sqlite` (既定。`jsonl-duckdb` は `docs/spec/` に仕様のみで実装は未同梱) |
+| **agent** | ランタイム別のフック形式と設定配置 | `scripts/drivers/types/` の 3 種 (`claude-code` / `codex` / `cursor`) |
+| **delivery** | 受信側への通知方式 | `monitor` / `turn` / `both` / `off` |
 
-The three axes are fully orthogonal — any combination is valid.
+## 実行時配置と禁止事項
 
-**Key directories:**
-- `scripts/` — directly-invokable user-facing commands (e.g. `send.sh`, `inbox.sh`, `spawn.sh`)
-- `scripts/lib/` — shared helpers sourced by commands (`storage.sh`, `validate.sh`, etc.)
-- `scripts/drivers/types/<name>/` — per-agent-type driver implementations (`type.conf`, `template.md` = the command template installed as each agent's skill, plus bridge/spawn scripts)
-- `tests/` — BATS test suite; `tests/test_helper.bash` is shared setup/teardown
-- `docs/spec/` — formal driver interface contracts (authoritative for what a driver must implement)
-- `docs/adr/` — Architecture Decision Records capturing *why* key decisions were made
+- 実行時インストール先は `~/.agents/skills/agmsg/`。スクリプトはリポジトリパスではなく `$0` または `BASH_SOURCE[0]` からの相対パスで自身を解決し、`~/.agents/` をハードコードしない。
+- レビュアー用 `CODEX_HOME` はスキル探索外の `$HOME/.local/state/agmsg/reviewer-codex-home` に置く。プラグインキャッシュがスキル走査上限を使い切るため、スキルルート配下にランタイムホームや再配置 symlink を置かない (詳細: [ADR 0008](docs/adr/0008-reviewer-codex-runtime-homes.md))。
 
-**Runtime install location:** `~/.agents/skills/agmsg/` — scripts read their own paths relative to `$0` or `BASH_SOURCE[0]`, not the repo.
+## シェルスクリプト規約
 
-Reviewer `CODEX_HOME` lives at `$HOME/.local/state/agmsg/reviewer-codex-home`, outside skill discovery; plugin caches can exhaust the skill traversal limit.
-Do not place runtime homes or relocation symlinks under skills roots. See [ADR 0008](docs/adr/0008-reviewer-codex-runtime-homes.md).
+- 全スクリプトの先頭に `set -euo pipefail` を書く。
+- ドライバ関数は名前空間衝突を避けるため軸名プレフィックス (`storage_*` / `agent_*` / `delivery_*`) を付ける。
+- 共通ヘルパーは `source "$SCRIPT_DIR/lib/storage.sh"` などで読み込む。
 
-## Shell script conventions
+## Claude Code サンドボックスプローブキャッシュ
 
-Every script must begin with `set -euo pipefail`. Drivers expose functions prefixed by axis name to avoid namespace collisions (`storage_*`, `agent_*`, `delivery_*`). Scripts source shared helpers via `source "$SCRIPT_DIR/lib/storage.sh"` (or the equivalent lib file); they never hard-code `~/.agents/`.
+headless `claude-code` の spawn は、依存要素に変化がない間、成功済みプローブを `$SKILL_DIR/run/claude-probe-ok/<key>` から再利用する (依存要素: バイナリの realpath・version・mtime+size、OS、`scripts/drivers/types/claude-code/` と `scripts/lib/` の生成ファイル、正規化済み設定、PROJECT realpath、他レイヤーの Claude Code 設定、layout、model、effort)。
 
-## Claude Code sandbox probe cache
+- `spawn.claude_probe_cache` (既定 `true`): `false` にすると毎回ライブプローブを実行する。
+- `spawn.claude_probe_cache_ttl` (既定 `86400` 秒): 0 以下または非整数は設定エラーとなりキャッシュ不可になる。
+- `AGMSG_CLAUDE_PROBE_FORCE=1`: 有効キャッシュを無視して 1 回だけライブプローブを実行する。
 
-Headless `claude-code` spawn reuses a successful sandbox probe while the things it depends on have not changed (binary realpath/version/mtime+size, OS, generator files under `scripts/drivers/types/claude-code/` and `scripts/lib/`, normalized settings, PROJECT realpath, Claude Code's other settings layers, layout, model, effort). Records live at `$SKILL_DIR/run/claude-probe-ok/<key>`.
+## AGMSG-DIRECTIVE プロトコル
 
-- `spawn.claude_probe_cache` (default `true`) — `false` runs a live probe on every spawn
-- `spawn.claude_probe_cache_ttl` (default `86400` seconds = 1 day) — a non-positive or non-integer value is a config error and makes the probe uncacheable
-- `AGMSG_CLAUDE_PROBE_FORCE=1` — ignore a fresh record and run one live probe
+ドライバがホストエージェントへ操作 (依存インストール・Monitor 起動・タスク停止など) を依頼するときは、stdout に 1 行で出力する。
 
-## AGMSG-DIRECTIVE protocol
-
-When a driver needs the host agent to take an action (install a dependency, invoke the Monitor tool, stop a task), it emits a single line on stdout:
-
-```
+```text
 AGMSG-DIRECTIVE: {"type":"install_deps","driver":"jsonl-duckdb","commands":["brew install duckdb"],"reason":"duckdb binary not found on PATH"}
 ```
 
-This is the sole IPC channel between agmsg scripts and the host agent runtime. The host agent decides whether to run the commands. Never use exit codes alone to signal these conditions.
+- これがスクリプトとホストエージェント間の唯一の IPC チャネルであり、実行可否はホスト側が判断する。
+- 終了コードだけでこれらの状態を通知しない。
 
-## Storage details
+## ストレージ仕様
 
-- **DB path:** `~/.agents/skills/agmsg/db/messages.db` (WAL mode, resolved via `scripts/lib/storage.sh`)
-- **Event log:** state is append-only (`message_sent`, `message_read`, `team_joined`, `team_left`); read status is derived by projection, not in-place updates
-- **Legacy compat:** the sqlite driver reads both the old `messages` table and the new event log; writes only go to the event log
-- **IDs:** all new IDs are UUIDv7 strings; legacy integer IDs are passed through as decimal strings
-- **Concurrency:** `sqlite3` is called with a `busy_timeout` so concurrent writers serialize instead of failing silently
+- **DB パス**: `~/.agents/skills/agmsg/db/messages.db` (WAL モード、`scripts/lib/storage.sh` で解決)。
+- **イベントログ**: 状態は追記専用 (`message_sent` / `message_read` / `team_joined` / `team_left`)。既読状態はインプレース更新せず射影で求める。
+- **後方互換**: `sqlite` ドライバは旧 `messages` テーブルとイベントログの両方を読み込むが、書き込みはイベントログのみに行う。
+- **ID**: 新規 ID は UUIDv7 文字列。旧整数 ID は 10 進文字列のまま透過させる。
+- **同時実行**: `sqlite3` は `busy_timeout` 付きで呼び出し、競合書き込みが黙って失敗しないように直列化する。
 
-## Driver interface contract
+## ドライバ契約・ADR・リリース
 
-Before implementing or changing a driver, read `docs/spec/driver-interface.md`. Every driver must implement `<axis>_check` and `<axis>_describe`; storage drivers additionally implement `storage_init`, `storage_insert_message`, `storage_unread`, `storage_mark_read`, `storage_history`, and several others. Status codes (`ok`/`missing_deps`/`corrupt_state`/`runtime_error`) are structured — callers react to the name, not just the exit code.
-
-## Adding a driver
-
-Place the script at `scripts/drivers/<axis>/<name>.sh`, implement the full contract from `docs/spec/driver-interface.md`, add BATS tests under `tests/`, and file an ADR if the driver changes the interface or vocabulary.
-
-## ADRs
-
-Non-trivial design decisions (new axis, interface change, new dependency, changed vocabulary) get an ADR in `docs/adr/`. Copy `docs/adr/template.md`, fill it in, open a PR. ADRs are immutable history — superseded ones stay in place with a forward link.
-
-## Versioning and release
-
-The version lives in `VERSION`. To cut a release: bump `VERSION`, run `./scripts/release/sync-version.sh`, commit, tag `v$(cat VERSION)`, push. CI handles npm publish and the rest. See `RELEASING.md` for details.
+- **ドライバ変更・追加**: 着手前に `docs/spec/driver-interface.md` を読む。全ドライバは `<axis>_check` と `<axis>_describe` を必須とし、storage ドライバは `storage_init` / `storage_insert_message` / `storage_unread` / `storage_mark_read` / `storage_history` 等も実装する。状態コード (`ok` / `missing_deps` / `corrupt_state` / `runtime_error`) は構造化されており、呼び出し側は終了コードだけでなく状態名で分岐する。新規ドライバは `scripts/drivers/<axis>/<name>.sh` に置き、`tests/` に BATS テストを追加する。
+- **ADR**: 非自明な設計変更 (新軸・インターフェース変更・新規依存・用語変更) は `docs/adr/template.md` から `docs/adr/` へ起票する。ADR は不変履歴とし、置き換えた場合も前方リンクを添えて残す。
+- **リリース**: `VERSION` を更新し、`./scripts/release/sync-version.sh` 実行後に commit → `v$(cat VERSION)` タグ作成 → push する (npm publish 等は CI が担当。詳細: `RELEASING.md`)。
