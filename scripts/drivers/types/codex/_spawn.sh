@@ -207,11 +207,7 @@ agmsg_spawn_headless() {
       echo "spawn: reviewer add-dir inheritance disabled (augmented sandbox profile failed to apply); using base profile" >&2
       add_dir_roots=""
     fi
-    # The optional gh config directory is reviewer-only. Probe it together with
-    # the already-vetted add-dir roots so the profile used by app-server is the
-    # exact augmented profile proved to apply. If this final augmentation fails,
-    # drop only the gh grant/environment injection and retain the existing
-    # reviewer/add-dir layout.
+    # Validate GH before adding Git grants so exact overlaps keep GH_CONFIG_DIR.
     local gh_config_dir; gh_config_dir="$(agmsg_codex_gh_config_dir "$NAME")"
     local gh_config_root="" gh_config_arg=""
     if [ -n "$gh_config_dir" ]; then
@@ -227,7 +223,21 @@ agmsg_spawn_headless() {
         gh_config_arg=" -c 'shell_environment_policy.set.GH_CONFIG_DIR=\"$gh_config_dir\"'"
       fi
     fi
-    local fs="{ $fs_base$add_dir_roots$gh_config_root }"
+    # Only the host allowlist authorizes linked-worktree Git metadata reads.
+    local git_meta_roots="" _wr=""
+    local -a git_wr_roots=(/tmp "${TMPDIR:-/tmp}" "$storage_dir" "$SKILL_DIR/teams" "$run_dir")
+    while IFS= read -r _wr; do
+      [ -n "$_wr" ] && git_wr_roots+=("$_wr")
+    done <<< "$extra_write_roots"
+    git_meta_roots="$(agmsg_reviewer_git_metadata_roots "$cwd" "$fs_base$add_dir_roots$gh_config_root" "${git_wr_roots[@]}")"
+    if [ -n "$git_meta_roots" ] && ! "$codex_bin" sandbox --enable network_proxy -P agmsg-reviewer -C "$cwd" \
+         -c "permissions.agmsg-reviewer.filesystem={ $fs_base$add_dir_roots$gh_config_root$git_meta_roots }" \
+         -c "$net_c" \
+         -- /usr/bin/true >/dev/null 2>&1; then
+      echo "spawn: reviewer git metadata grants dropped (augmented sandbox profile failed to apply)" >&2
+      git_meta_roots=""
+    fi
+    local fs="{ $fs_base$add_dir_roots$gh_config_root$git_meta_roots }"
     appcmd="CODEX_HOME='$execpolicy_home' ${codex_bin} app-server --listen stdio:// --enable network_proxy -c default_permissions=agmsg-reviewer -c 'permissions.agmsg-reviewer.filesystem=$fs' -c '${net_c}' -c web_search=live -c approval_policy=never$model_effort_args$gh_config_arg"
   else
     cwd="$run_dir/codex-$TEAM-cwd"
@@ -405,6 +415,8 @@ agmsg_spawn_headless() {
   [ "$IMPLEMENTER" = 1 ] && echo "  workspace (WRITE): $cwd"
   [ "$REVIEWER" = 1 ] && [ -n "$add_dir_roots" ] && \
     echo "  add-dir reads (read-only):$(printf '%s' "$add_dir_roots" | sed 's/="read"//g; s/[",]/ /g')"
+  [ "$REVIEWER" = 1 ] && [ -n "${git_meta_roots:-}" ] && \
+    echo "  git metadata reads (host allowlist):$(printf '%s' "$git_meta_roots" | sed 's/="read"//g; s/[",]/ /g')"
   [ -n "$rolefile" ] && echo "  role: $ROLE_FILE"
   echo "  log: $log"
 }
