@@ -1,0 +1,15 @@
+# Host allowlist for headless Codex reviewer git metadata (issue #93).
+# Install as: ~/.agmsg/config/codex_reviewer_git_stores
+# One canonical git-common-dir path per line (absolute). Comments start with #.
+#
+# What MIN5 adds: read on this worktree's git admin plus common refs/, objects/,
+# config, and packed-refs when present — repo-wide refs and the full object store
+# (all branches, unpublished commits, stashes). Historical working-tree blobs may
+# be readable from objects even when the main checkout tree is outside the sandbox.
+#
+# Unchanged reviewer profile pieces: :tmpdir, agmsg run/db/teams writes, add-dir,
+# spawn.codex_extra_fs_roots, and GH config overlap may still reach paths under
+# granted metadata. This file does not govern those.
+#
+# Example (uncomment and edit):
+# /Users/you/projects/myrepo/.git

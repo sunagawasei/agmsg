@@ -2,6 +2,9 @@
 # codex spawn plug: reviewer execpolicy-home roots and extra filesystem read/write roots.
 # Sourced by _spawn.sh after its libs; do not source standalone.
 
+# shellcheck source=../../lib/reviewer-git-metadata.sh
+. "$SCRIPT_DIR/lib/reviewer-git-metadata.sh"
+
 # Runtime homes contain plugin caches and must stay outside skill discovery.
 agmsg_reviewer_execpolicy_home_base() {
   printf '%s/.local/state/agmsg/reviewer-codex-home' "$HOME"
