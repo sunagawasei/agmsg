@@ -719,7 +719,8 @@ while IFS= read -r NAME; do
   }
 
   spawn_rc=0
-  if run_bounded "$SCRIPT_DIR/spawn.sh" "$TYPE" "$NAME" \
+  # A respawn is not a new user of the team (ADR 0010).
+  if run_bounded env AGMSG_WATCHDOG_RESPAWN=1 "$SCRIPT_DIR/spawn.sh" "$TYPE" "$NAME" \
       --team "$TEAM" --project "$PROJECT" --headless; then
     spawn_rc=0
   else

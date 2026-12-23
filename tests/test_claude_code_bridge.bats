@@ -899,3 +899,27 @@ _inflight_or_turn_started() {
   leftover=("$RUN"/inflight-record.*)
   [ "${#leftover[@]}" -eq 2 ]
 }
+
+# The lifecycle decision through the real bridge (ADR 0010): the watch times
+# out, and the next arm is preceded by the check.
+start_lifecycle_bridge() {
+  mkdir -p "$RUN"
+  printf 'unknown\n' > "$RUN/owner.team"
+  : > "$RUN/activity.team"
+  touch -t 202001010000 "$RUN/activity.team"
+  bash "$TYPES/claude-code/claude-code-bridge.sh" \
+    --project "$PROJ" --team team --name worker --identity-key test-key. \
+    --watch-timeout 2 --interval 1 --turn-timeout 5 > "$TEST_SKILL_DIR/life.log" 2>&1 &
+  LIFE_PID=$!
+  test_fixture_register_owned_pid "$LIFE_PID"
+  REC="$(SKILL_DIR="$TEST_SKILL_DIR" bash -c 'source "$1/lib/storage.sh"; source "$1/lib/actas-lock.sh"; agmsg_spawn_path team worker' _ "$SCRIPTS")"
+  printf 'pid:%s\t%s\tclaude-code\n' "$LIFE_PID" "$PROJ" > "$REC"
+  touch -t 202001010000 "$REC"
+}
+
+@test "claude-code bridge exits by itself once its team is idle" {
+  start_lifecycle_bridge
+  wait "$LIFE_PID"
+  grep -q 'reason=idle' "$TEST_SKILL_DIR/life.log"
+  [ ! -e "$REC" ]
+}

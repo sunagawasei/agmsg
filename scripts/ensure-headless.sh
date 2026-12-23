@@ -23,6 +23,15 @@ source "$SCRIPT_DIR/lib/identity-key.sh"
 source "$SCRIPT_DIR/lib/type-registry.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/instance-id.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/storage.sh"
+for lib in validate actas-lock resolve-project team-lifecycle pending-teardown worker-lifecycle; do
+  # shellcheck disable=SC1090
+  source "$SCRIPT_DIR/lib/$lib.sh"
+done
+
+# NAME goes into run/ file names.
+agmsg_validate_agent_name "$NAME" || exit 1
 
 if ! agmsg_is_known_type "$TYPE"; then
   echo "ensure-headless: unknown agent type '$TYPE'" >&2
@@ -38,6 +47,56 @@ TEAM="$(agmsg_session_team_name)"
 
 RUN_DIR="$SKILL_DIR/run"
 mkdir -p "$RUN_DIR" 2>/dev/null || true
+
+# Claim the team before looking for a running worker: an idle exit is decided
+# under this lock, so after it the worker either is marked stopping or sees the
+# fresh activity (ADR 0010).
+if ! agmsg_team_lifecycle_lock_acquire "$TEAM" 30; then
+  echo "ensure-${TYPE}: team lifecycle lock unavailable for '$TEAM'" >&2
+  exit 1
+fi
+if ! { agmsg_worker_owner_write "$TEAM" && agmsg_worker_touch "$TEAM"; }; then
+  agmsg_team_lifecycle_lock_release "$TEAM"
+  echo "ensure-${TYPE}: cannot record the owner of '$TEAM'" >&2
+  exit 1
+fi
+# This session uses the team now, so a drain started by an earlier owner must not
+# stop its workers.
+FENCE="$(agmsg_drain_fence_path "$TEAM")"
+if [ -e "$FENCE" ] || [ -L "$FENCE" ]; then
+  if ! rm -f "$FENCE" 2>/dev/null || [ -e "$FENCE" ] || [ -L "$FENCE" ]; then
+    agmsg_team_lifecycle_lock_release "$TEAM"
+    echo "ensure-${TYPE}: cannot remove the drain fence of '$TEAM'" >&2
+    exit 1
+  fi
+fi
+agmsg_team_lifecycle_lock_release "$TEAM"
+
+STOPPING_MARK="$(agmsg_worker_stopping_path "$TEAM" "$NAME")"
+# Waits for a stopping bridge. A pid that now belongs to another process is not
+# waited for.
+wait_for_stopping_bridge() {
+  local pid="" start="" cur _wait
+  [ -f "$STOPPING_MARK" ] && [ ! -L "$STOPPING_MARK" ] || return 0
+  IFS=$'\t' read -r pid start < "$STOPPING_MARK" 2>/dev/null || true
+  case "$pid" in
+    ''|*[!0-9]*) ;;
+    *)
+      for _wait in $(seq 1 300); do
+        _agmsg_pid_alive_local "$pid" || break
+        cur="$(agmsg_pid_start_token "$pid" 2>/dev/null || true)"
+        [ -z "$cur" ] || [ -z "$start" ] || [ "$cur" = "$start" ] || break
+        if [ "$_wait" -eq 300 ]; then
+          echo "ensure-${TYPE}: '$NAME' in team '$TEAM' is still stopping (pid $pid)" >&2
+          exit 1
+        fi
+        sleep 0.1
+      done
+      ;;
+  esac
+  rm -f "$STOPPING_MARK"
+}
+wait_for_stopping_bridge
 
 # A bridge's executable name is type-scoped. Prefer the implementation file
 # shipped by the type driver so codex-bridge.js and cursor-bridge.sh are both
@@ -213,17 +272,31 @@ lock_release() {
   fi
 }
 
+# Another ensure may be spawning this worker. Wait for it, and report success
+# only for a bridge that is really there.
+WAIT_S="${AGMSG_ENSURE_WAIT_S:-120}"
+case "$WAIT_S" in ''|*[!0-9]*) WAIT_S=120 ;; esac
+wait_deadline=$((SECONDS + WAIT_S))
 acquired=0
-for _try in 1 2 3; do
-  if mkdir "$LOCK" 2>/dev/null; then
-    if lock_publish "$(lock_dir_id)"; then acquired=1; break; fi
-    continue
+while :; do
+  for _try in 1 2 3; do
+    if mkdir "$LOCK" 2>/dev/null; then
+      if lock_publish "$(lock_dir_id)"; then acquired=1; break; fi
+      continue
+    fi
+    lock_reap_if_gone || break
+  done
+  [ "$acquired" -ne 1 ] || break
+  [ "$SECONDS" -lt "$wait_deadline" ] || break
+  sleep 1
+  if pgrep -f "$BRIDGE_SIG" >/dev/null 2>&1; then
+    echo "ensure-${TYPE}: ${TYPE} '$NAME' already running in team '$TEAM'"
+    exit 0
   fi
-  lock_reap_if_gone || break
 done
 if [ "$acquired" -ne 1 ]; then
-  echo "ensure-${TYPE}: spawn already in flight for '$NAME' in team '$TEAM'"
-  exit 0
+  echo "ensure-${TYPE}: spawn already in flight for '$NAME' in team '$TEAM', and no bridge appeared" >&2
+  exit 1
 fi
 trap lock_release EXIT
 

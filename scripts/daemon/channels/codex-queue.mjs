@@ -29,6 +29,8 @@ import { captureProcessGroup, observeProcessGroup, processStartWitness } from ".
 import { checkWindowsCodexQueueGate } from "./windows-codex-queue.mjs";
 
 const QUEUE_TIMEOUT_MS = 10_000;
+const QUEUE_RETRY_MIN_MS = 10_000;
+const QUEUE_RETRY_MAX_MS = 10 * 60_000;
 
 export function seatKey(team, agent) {
   return JSON.stringify([team, agent]);
@@ -183,14 +185,18 @@ function storagePaths(installRoot, env) {
   };
 }
 
-function bridgeState(runDir, team, agent, projects) {
-  let files;
+function listBridgePids(runDir) {
   try {
-    files = readdirSync(runDir).filter((name) => name.startsWith("codex-bridge.") && name.endsWith(".pid"));
+    return { files: readdirSync(runDir).filter((name) => name.startsWith("codex-bridge.") && name.endsWith(".pid")) };
   } catch (error) {
-    if (error?.code === "ENOENT") return { state: "stopped", reason: "" };
-    return { state: "unknown", reason: `bridge_state_unknown:${runDir}:directory_read_failed` };
+    if (error?.code === "ENOENT") return { files: [] };
+    return { files: null };
   }
+}
+
+function bridgeState(runDir, team, agent, projects, listing) {
+  const { files } = listing;
+  if (!files) return { state: "unknown", reason: `bridge_state_unknown:${runDir}:directory_read_failed` };
   const identity = `${team}/${agent}`;
   let stoppedReason = "";
   for (const pidName of files) {
@@ -355,13 +361,14 @@ export function createCodexQueueChannel({
     saveTimeout: (seat, reason) => saveSeat(db, { seat, state: 'blocked', reason }, now),
   });
   const pendingAges = new Map();
+  const queueFailures = new Map();
   const homeKey = (home) => hostPlatform === "win32" ? resolve(home).toLowerCase() : resolve(home);
 
-  async function pollSeat(registration, paths, blockedCodexHomes) {
+  async function pollSeat(registration, paths, blockedCodexHomes, bridgePids) {
     const { team, agent, teamConfig, registered = true } = registration;
     const seat = seatKey(team, agent);
     const registeredProjects = registrationProjects(teamConfig, agent);
-    const bridge = bridgeState(join(installRoot, "run"), team, agent, registeredProjects);
+    const bridge = bridgeState(join(installRoot, "run"), team, agent, registeredProjects, bridgePids);
     let pending = readPending(db, seat);
     if (pending && registered) {
       // A reservation made for another thread than the one this seat's record
@@ -507,6 +514,22 @@ export function createCodexQueueChannel({
       return;
     }
 
+    // A thread the queue CLI rejected (archived, no rollout) is retried with a doubling delay;
+    // new mail for the seat or a new thread retries at once.
+    const attempt = `${record.thread}|${record.codex_home}|${snapshot.newest}`;
+    const failure = queueFailures.get(seat);
+    if (failure?.attempt === attempt && now() < failure.retryAt) return;
+
+    // A bridge may have started since this cycle listed run/.
+    const listing = listBridgePids(join(installRoot, "run"));
+    const own = `codex-bridge.${team}.${agent}.pid`;
+    const late = bridgeState(join(installRoot, "run"), team, agent, registeredProjects,
+      { files: listing.files?.filter((name) => name === own) ?? null });
+    if (late.state !== "stopped") {
+      saveSeat(db, { seat, thread: record.thread, codexHome: record.codex_home, state: late.state === "running" ? "bridged" : "blocked", reason: late.reason }, now);
+      return;
+    }
+
     let id;
     try {
       id = createPending(db, { seat, codexHome: record.codex_home, thread: record.thread, upTo: snapshot.upTo, nonce, expectedOpGen }, now);
@@ -533,6 +556,11 @@ export function createCodexQueueChannel({
       if (activeController === controller) activeController = null;
     }
     recordChildResult(db, id, result);
+    if (result.kind === "queued") queueFailures.delete(seat);
+    else if (result.kind === "archived" || result.kind === "no_rollout") {
+      const delayMs = failure?.attempt === attempt ? Math.min(failure.delayMs * 2, QUEUE_RETRY_MAX_MS) : QUEUE_RETRY_MIN_MS;
+      queueFailures.set(seat, { attempt, delayMs, retryAt: now() + delayMs });
+    }
     if (result.kind === "failed" && result.started === false) {
       saveSeat(db, { seat, thread: record.thread, codexHome: record.codex_home, state: "addressable", reason: result.reason }, now);
       return;
@@ -622,13 +650,14 @@ export function createCodexQueueChannel({
       // CODEX_HOME, avoiding Codex's measured concurrent-write loss.
       // Continue after an interrupted seat so repeated cycle deadlines cannot
       // starve the tail of a large roster.
+      const bridgePids = listBridgePids(join(installRoot, "run"));
       const start = seats.findIndex(seat => seatKey(seat.team, seat.agent) === resumeAfter) + 1;
       const ordered = [...seats.slice(start), ...seats.slice(0, start)];
       for (const seat of ordered) {
         if (stopped || pollSignal()?.aborted || signal?.aborted) break;
         resumeAfter = seatKey(seat.team, seat.agent);
         try {
-          await seatPoller.poll(seat, () => pollSeat(seat, paths, blockedCodexHomes));
+          await seatPoller.poll(seat, () => pollSeat(seat, paths, blockedCodexHomes, bridgePids));
         } catch (error) {
           if (pollSignal()?.aborted || signal?.aborted) break;
           log(`channel: Codex seat ${seat.team}/${seat.agent} could not be checked (${error.message})`);

@@ -106,6 +106,7 @@ agmsg_codex_bridge_running_pid() {
 agmsg_spawn_headless() {
   local run_dir="$SKILL_DIR/run"
   agmsg_pending_spawn_owner_capture
+  agmsg_worker_owner_claim "$TEAM" || die "cannot record the owner of '$TEAM'"
   local storage_dir; storage_dir="$(agmsg_storage_dir)"
   mkdir -p "$run_dir"   # reviewer mode's cwd is the repo, so nothing else creates run/
 

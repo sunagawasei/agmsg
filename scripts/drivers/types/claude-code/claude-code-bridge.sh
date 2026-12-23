@@ -32,7 +32,7 @@ EFFORT=""
 SETTINGS=""
 OUTPUT_FORMAT="json"
 ROLE_FILE=""
-INTERVAL="${AGMSG_WATCH_ONCE_INTERVAL:-2}"
+INTERVAL="${AGMSG_WATCH_ONCE_INTERVAL:-5}"
 WATCH_TIMEOUT="${AGMSG_WATCH_ONCE_TIMEOUT:-300}"
 TURN_TIMEOUT="${AGMSG_CLAUDE_BRIDGE_TURN_TIMEOUT:-300}"
 TERM_GRACE="${AGMSG_CLAUDE_BRIDGE_TERM_GRACE:-2}"
@@ -110,6 +110,8 @@ source "$SCRIPTS_DIR/lib/headless-provenance.sh"
 source "$SCRIPTS_DIR/lib/inflight.sh"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/_delivery.sh"
+# shellcheck disable=SC1091
+source "$SCRIPTS_DIR/lib/worker-lifecycle.sh"
 
 agmsg_validate_team_name "$TEAM" >/dev/null 2>&1 \
   || { echo "claude-code-bridge: team name is not a path-safe segment: $TEAM" >&2; exit 1; }
@@ -337,7 +339,13 @@ drain_checkpoint() {
   fi
   agmsg_drain_marker_publish "$DRAIN_MARKER" "$AGMSG_DRAIN_FENCE_NONCE" "$$" || true
   if [ "$ADMITTING" -eq 0 ] && [ "$ACTIVE" -eq 0 ]; then
-    STOPPING=1
+    local stop_rc=0
+    bash "$SCRIPTS_DIR/internal/worker-should-exit.sh" "$TEAM" "$NAME" "$$" fence || stop_rc=$?
+    case "$stop_rc" in
+      0) STOPPING=1 ;;
+      10) return 1 ;;
+      *) sleep 1 ;;
+    esac
   fi
   return 0
 }
@@ -1050,6 +1058,10 @@ drain_checkpoint || true
 while [ "$STOPPING" -eq 0 ]; do
   drain_checkpoint || true
   [ "$STOPPING" -eq 0 ] || break
+  if [ "$ONCE" -ne 1 ] \
+    && bash "$SCRIPTS_DIR/internal/worker-should-exit.sh" "$TEAM" "$NAME" "$$"; then
+    break
+  fi
   log "armed $TEAM/$NAME"
   rm -f "$WATCH_FILE" 2>/dev/null || true
   bash "$SCRIPT_DIR/watch-once.sh" "$PROJECT" "$TYPE" \
@@ -1069,7 +1081,10 @@ while [ "$STOPPING" -eq 0 ]; do
     0)
       wake_count=$((wake_count + 1))
       log "wakeup $wake_count for $TEAM/$NAME"
+      # Published before the inbox is consumed, dropped after the turn.
+      agmsg_worker_busy_set "$TEAM" "$$" || true
       process_wake || true
+      agmsg_worker_busy_clear "$TEAM" "$$"
       [ "$STOPPING" -eq 0 ] || break
       if [ "$MAX_WAKES" -gt 0 ] && [ "$wake_count" -ge "$MAX_WAKES" ]; then
         break

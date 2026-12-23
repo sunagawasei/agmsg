@@ -101,7 +101,7 @@ Options:
   --team <team>           Limit wakeups to one team.
   --name <agent>          Limit wakeups to one agent name.
   --timeout <sec>         watch-once timeout before re-arming (default: 300).
-  --interval <sec>        watch-once poll interval (default: 2).
+  --interval <sec>        watch-once poll interval (default: 5).
   --owner <id>            actas owner token used to retain this session's locks.
   --max-wakes <n>         Stop after n wakeups, useful for tests.
   --stale-wake-limit <n>  Stop after n repeated unchanged wakeups (default: 1).
@@ -249,7 +249,7 @@ function parseArgs(argv) {
   const opts = {
     type: "codex",
     timeout: Number(process.env.AGMSG_WATCH_ONCE_TIMEOUT || 300),
-    interval: Number(process.env.AGMSG_WATCH_ONCE_INTERVAL || 2),
+    interval: Number(process.env.AGMSG_WATCH_ONCE_INTERVAL || 5),
     maxWakes: 0,
     staleWakeLimit: Number(process.env.AGMSG_CODEX_BRIDGE_STALE_WAKE_LIMIT || 1),
     connectTimeoutMs: Number(process.env.AGMSG_CODEX_BRIDGE_CONNECT_TIMEOUT_MS || 10000),
@@ -1236,7 +1236,9 @@ class CodexBridge {
     // startTurnWatchdog()'s comment for why a fixed-from-start ceiling was
     // wrong here.
     this.client.onThreadActivity = (threadId) => {
-      if (threadId === this.threadId && this.turnActive) this.startTurnWatchdog();
+      if (threadId !== this.threadId) return;
+      if (this.turnActive) this.startTurnWatchdog();
+      else if (this.busyHeldTimer) this.holdBusy();
     };
     this.client.on("process/exited", this.clientHandler("process/exited", (params) => this.onProcessExited(params)));
     this.client.on("error", this.clientHandler("error", (params) => this.onServerError(params)));
@@ -1255,10 +1257,12 @@ class CodexBridge {
       if (this.startInFlight) {
         this.inFlightTurnId = (params && params.turn && params.turn.id) || null;
       }
+      this.markBusy(true);
       this.turnActive = true;
       this.threadIdle = false;
       this.authoritativeIdle = false;
       this.drainHeldAssumedEnd = false;
+      this.clearBusyHold();
       this.bindTurnId(params && params.turn && params.turn.id);
       // This turn was not started by tryStartTurn() -- e.g. a TUI-driven turn
       // on a thread the bridge shares -- so nothing else will arm a watchdog
@@ -1621,6 +1625,11 @@ class CodexBridge {
       return;
     }
     this.lastArmAt = Date.now();
+    // Checked before every arm, so a failing watch cannot skip it.
+    if (!this.turnActive && this.lifecycleCheck("exit") === 0) {
+      await this.shutdown();
+      process.exit(0);
+    }
     const handle = `agmsg-watch-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     this.watchHandle = handle;
     const command = [
@@ -1713,6 +1722,63 @@ class CodexBridge {
     this.scheduleWatchRearm(retry.delayMs);
   }
 
+  // Owner gone, team idle or fence still valid: the decision and its bookkeeping
+  // live in bash so both bridge types share them (ADR 0010).
+  lifecycleCheck(mode) {
+    const result = spawnSync(BASH_BIN, [
+      path.join(SCRIPTS_DIR, "internal", "worker-should-exit.sh"),
+      this.identity.team, this.identity.name, String(process.pid), mode,
+    ], { stdio: ["ignore", "ignore", "inherit"], env: this.inflightEnv || process.env, timeout: 30000 });
+    return result.status;
+  }
+
+  // Tells the other workers of the team that a turn is running here.
+  markBusy(busy) {
+    try {
+      const marker = path.join(RUN_DIR, `busy.${this.identity.team}.${process.pid}`);
+      if (busy) this.publishRunFile(marker, `${process.pid}\n`);
+      // Activity first: a reader that no longer sees busy sees the time.
+      this.publishRunFile(path.join(RUN_DIR, `activity.${this.identity.team}`), "");
+      if (!busy) fs.rmSync(marker, { force: true });
+    } catch (error) {
+      console.error(`codex-bridge: cannot record activity: ${error.message}`);
+    }
+  }
+
+  releaseBusy() {
+    this.clearBusyHold();
+    this.markBusy(false);
+  }
+
+  // Keeps the marker for an unconfirmed turn, but not forever: bounded by the
+  // idle timeout since its last activity.
+  holdBusy() {
+    this.clearBusyHold();
+    if (this.busyLimitMs === undefined) {
+      const result = spawnSync(BASH_BIN, [path.join(SCRIPTS_DIR, "config.sh"), "get", "spawn.idle_timeout", "1800"],
+        { encoding: "utf8", env: this.inflightEnv || process.env, timeout: 30000 });
+      this.busyLimitMs = (Number(String(result.stdout || "").trim()) || 1800) * 1000;
+    }
+    this.busyHeldTimer = setTimeout(() => {
+      this.busyHeldTimer = null;
+      if (!this.turnActive && !this.startInFlight) this.releaseBusy();
+    }, Math.min(this.busyLimitMs, 2 ** 31 - 1));
+    if (this.busyHeldTimer.unref) this.busyHeldTimer.unref();
+  }
+
+  clearBusyHold() {
+    if (!this.busyHeldTimer) return;
+    clearTimeout(this.busyHeldTimer);
+    this.busyHeldTimer = null;
+  }
+
+  // Never writes through a predictable name, which could be a symlink.
+  publishRunFile(target, content) {
+    const tmp = path.join(RUN_DIR, `.wl.${process.pid}.${Math.random().toString(36).slice(2)}`);
+    fs.writeFileSync(tmp, content, { flag: "wx" });
+    try { fs.renameSync(tmp, target); } catch (error) { fs.rmSync(tmp, { force: true }); throw error; }
+  }
+
   scheduleWatchRearm(delayMs = 5000) {
     if (this.stopping || this.watchHandle || this.watchRearmTimer) return;
     this.watchRearmTimer = setTimeout(() => {
@@ -1731,6 +1797,8 @@ class CodexBridge {
     if (params.threadId !== this.threadId) return;
     const type = params.status && params.status.type;
     if (type === "active") {
+      this.clearBusyHold();
+      this.markBusy(true);
       this.turnActive = true;
       this.threadIdle = false;
       this.authoritativeIdle = false;
@@ -1921,7 +1989,9 @@ class CodexBridge {
       );
       this.compensateInflightEpoch(epoch, "turn failed", reason);
     }
-    await this.onTurnEnded({ authoritative: true });
+    // A late failure of an earlier turn says nothing about the current one.
+    const current = turnId ? (epoch !== 0 && epoch === this.activeTurnEpoch) : true;
+    await this.onTurnEnded({ authoritative: current });
   }
 
 
@@ -1959,6 +2029,9 @@ class CodexBridge {
     this.turnActive = false;
     this.threadIdle = true;
     this.authoritativeIdle = authoritative;
+    // An assumed end (watchdog, another turn's signal) resumes delivery but
+    // does not prove the turn stopped.
+    if (authoritative) this.releaseBusy(); else this.holdBusy();
     if (await this.handleDrainCheckpoint()) return;
     if (this.opts.maxWakes && this.wakeCount >= this.opts.maxWakes) {
       await this.shutdown();
@@ -2001,11 +2074,14 @@ class CodexBridge {
       this.compensateInflightEpoch(epoch, "turn outcome unknown",
         "the turn ended without a completion signal");
     }
+    // Published before the inbox is consumed (ADR 0010).
+    this.markBusy(true);
     if (this.opts.inlineInbox) {
       this.inlineInboxText = this.readInboxForPrompt();
       if (!this.inlineInboxText.trim()) {
         console.error("codex-bridge: pending wake had no inbox output; re-arming");
         this.pendingWake = false;
+        if (!this.busyHeldTimer) this.releaseBusy();
         await this.armWatch();
         return;
       }
@@ -2049,6 +2125,7 @@ class CodexBridge {
         runtimeWorkspaceRoots: this.opts.workspaceRoots,
       });
       console.error(`codex-bridge: started turn on thread ${this.threadId}`);
+      this.clearBusyHold();
       if (hasConsumption && !this.inFlightTurnEnded) {
         const generation = this.pidStartToken();
         if (generation) {
@@ -2065,6 +2142,7 @@ class CodexBridge {
       this.pendingWake = true;
       this.turnActive = false;
       this.threadIdle = true;
+      if (!this.busyHeldTimer) this.releaseBusy();
       this.clearTurnWatchdog();
       const snap = this.turnSnapshots.get(this.activeTurnEpoch);
       if (snap) this.dropTurnEpoch(this.activeTurnEpoch);
@@ -2207,12 +2285,17 @@ class CodexBridge {
         this.drainHeldAssumedEnd = false;
         this.turnActive = false;
         this.threadIdle = true;
+        this.holdBusy();
         this.authoritativeIdle = false;
       }
       return false;
     }
     this.publishDrainingMarker(fence);
     if (!this.turnActive && this.threadIdle && this.authoritativeIdle) {
+      const stop = this.lifecycleCheck("fence");
+      if (stop === 10) { this.clearDrainRecheck(); return false; }
+      // Cannot decide: admit nothing and look again.
+      if (stop !== 0) { this.scheduleDrainRecheck(); return true; }
       // Begin the existing cleanup path, but do not yield at the admission
       // boundary. tryStartTurn() must proceed from a fence-free check through
       // its synchronous consume/admission section without an event-loop gap.

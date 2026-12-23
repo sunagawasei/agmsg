@@ -966,3 +966,35 @@ arm_spawn_owner() {
   [ ! -e "$(agmsg_pending_teardown_path "$STEAM" worker)" ]
   [ ! -e "$(agmsg_spawn_path "$STEAM" worker)" ]
 }
+
+@test "pending teardown keeps a live worker with a running turn, unread mail or recent activity" {
+  setup_pending_for_clear
+  printf '%s\n' "$NEXT_INSTANCE" > "$RUN/cc-instance.$OWNER_PID"
+  local variant
+  for variant in busy recent unread; do
+    rm -f "$RUN"/busy.* "$RUN/activity.$STEAM"
+    case "$variant" in
+      busy) printf '%s\n' "$BRIDGE_PID" > "$RUN/busy.$STEAM.$BRIDGE_PID" ;;
+      recent) : > "$RUN/activity.$STEAM" ;;
+      unread)
+        bash "$SCRIPTS/join.sh" "$STEAM" lead claude-code "$PROJ" >/dev/null
+        bash "$SCRIPTS/send.sh" "$STEAM" lead worker hi >/dev/null ;;
+    esac
+    run agmsg_pending_teardown_recover_all "$SCRIPTS/despawn.sh"
+    [[ "$output" == *"reason=worker-in-use"* ]] || { echo "$variant: $output"; return 1; }
+    kill -0 "$BRIDGE_PID" 2>/dev/null
+  done
+  bash "$SCRIPTS/inbox.sh" "$STEAM" worker >/dev/null
+  run agmsg_pending_teardown_recover_all "$SCRIPTS/despawn.sh"
+  [[ "$output" == *"reason=owner-superseded"* ]]
+}
+
+@test "pending teardown keeps a superseded record when newer evidence calls that owner alive" {
+  setup_pending_for_clear
+  printf '%s\n' "$NEXT_INSTANCE" > "$RUN/cc-instance.$OWNER_PID"
+  sleep 1
+  printf '%s\t%s\t%s\n' "$OWNER_PID" "$OWNER_START" "$SESSION_ID" > "$RUN/owner.$STEAM"
+  run agmsg_pending_teardown_recover_all "$SCRIPTS/despawn.sh"
+  [[ "$output" == *"reason=owner-evidence-alive"* ]]
+  kill -0 "$BRIDGE_PID" 2>/dev/null
+}

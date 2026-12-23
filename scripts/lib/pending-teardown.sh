@@ -23,6 +23,9 @@ fi
 
 AGMSG_PENDING_VERSION=2
 
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/worker-lifecycle.sh"
+
 agmsg_pending_teardown_path() {
   local team="$1" name="$2"
   printf '%s/run/pending-teardown.%s__%s' "$SKILL_DIR" \
@@ -575,6 +578,23 @@ EOF2
     fi
   fi
 
+  # A later session that took over the same team keeps its workers, even when
+  # the owner named in this record is gone (ADR 0010).
+  local evidence
+  evidence="$(agmsg_worker_owner_state "$AGMSG_PENDING_TEAM")"
+  case "$evidence" in
+    unknown|"alive "*)
+      # A superseded owner that the newer evidence still calls alive (a stale
+      # cc-instance) is not proven gone.
+      if [ "$recovery_reason" = owner-superseded ] \
+          || [ "$evidence" != "alive $AGMSG_PENDING_OWNER_PID $AGMSG_PENDING_OWNER_START" ]; then
+        _agmsg_pending_unlock
+        _agmsg_pending_retain "" "" "" "owner-evidence-${evidence%% *}"
+        return 0
+      fi
+      ;;
+  esac
+
   case "$bridge_rc" in
     3)
       _agmsg_pending_unlock
@@ -596,6 +616,18 @@ EOF2
     _agmsg_pending_retain "" "" \
       "bridge_pid=${AGMSG_PENDING_PLACEMENT#pid:}" bridge-start-unavailable
     return 0
+  fi
+
+  # A live worker with work in hand keeps its record for a later pass.
+  if [ "$bridge_rc" -eq 0 ]; then
+    local use_rc=0
+    bash "$SKILL_DIR/scripts/internal/worker-should-exit.sh" \
+      "$AGMSG_PENDING_TEAM" "$AGMSG_PENDING_WORKER" 0 in-use >/dev/null 2>&1 || use_rc=$?
+    if [ "$use_rc" -ne 10 ]; then
+      _agmsg_pending_unlock
+      _agmsg_pending_retain "" "" "" worker-in-use
+      return 0
+    fi
   fi
 
   despawn_args=("$despawn" "$AGMSG_PENDING_TEAM" "$(agmsg_session_seat "${peer_host:-claude-code}")" "$AGMSG_PENDING_WORKER" \

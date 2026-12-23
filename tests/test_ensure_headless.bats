@@ -3,6 +3,7 @@
 load test_helper
 
 setup() {
+  export AGMSG_ENSURE_WAIT_S=0
   setup_test_env
   PROJ="$BATS_TEST_TMPDIR/project with spaces"
   mkdir -p "$PROJ"
@@ -185,7 +186,7 @@ STUB
   # pid1 remains blocked in the FIFO while pid2 observes the fresh lock.
   wait_for_file_contains "$TEST_SKILL_DIR/out2" "spawn already in flight"
   status2=0; wait "$pid2" || status2=$?
-  [ "$status2" -eq 0 ]
+  [ "$status2" -eq 1 ]
   kill -0 "$pid1" 2>/dev/null
   printf '\n' > "$spawn_release"
   status1=0; wait "$pid1" || status1=$?
@@ -231,7 +232,7 @@ plant_lock() {
   run env PATH="$stub_bin:$PATH" CLAUDE_CODE_SESSION_ID=sess-LIVE \
     bash "$SCRIPTS/ensure-headless.sh" codex "$PROJ"
   kill "$owner" 2>/dev/null || true
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
   [[ "$output" == *"spawn already in flight"* ]]
   [ ! -e "$TEST_SKILL_DIR/spawn.args" ]
   [ -d "$PLANTED_LOCK" ]
@@ -277,7 +278,7 @@ plant_lock() {
   run env PATH="$stub_bin:$PATH" CLAUDE_CODE_SESSION_ID=sess-METHOD \
     bash "$SCRIPTS/ensure-headless.sh" codex "$PROJ"
   kill "$owner" 2>/dev/null || true
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
   [[ "$output" == *"spawn already in flight"* ]]
   [ ! -e "$TEST_SKILL_DIR/spawn.args" ]
 }
@@ -291,7 +292,7 @@ plant_lock() {
   : > "$lock/owner.0.1"
   run env PATH="$stub_bin:$PATH" CLAUDE_CODE_SESSION_ID=sess-JUNK \
     bash "$SCRIPTS/ensure-headless.sh" codex "$PROJ"
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
   [[ "$output" == *"spawn already in flight"* ]]
   [ -d "$lock" ]
 }
@@ -372,7 +373,7 @@ touch_epoch() {
 }
 
 assert_lock_kept() {
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
   [[ "$output" == *"spawn already in flight"* ]]
   [ ! -e "$TEST_SKILL_DIR/spawn.args" ]
   [ -d "$PLANTED_LOCK" ]
@@ -584,7 +585,7 @@ run_with_ls_answers() {
 }
 
 assert_no_spawn_and_no_record() {
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
   [[ "$output" == *"spawn already in flight"* ]]
   [ ! -e "$TEST_SKILL_DIR/spawn.args" ]
   set -- "$PLANTED_LOCK"/owner.*

@@ -136,6 +136,17 @@ session_sibling_alive() {
     OWNER_SUPERSEDED=0
   fi
   agmsg_instance_is_composite "$INSTANCE_ID" && self_pid="${INSTANCE_ID##*.}"
+  # A later user of this team without a cc-instance is known only from the owner
+  # evidence that ensure-headless writes (ADR 0010).
+  local evidence
+  evidence="$(agmsg_worker_owner_state "$STEAM")"
+  case "$evidence" in
+    unknown) return 0 ;;
+    "alive "*)
+      # Same owner only when both pid and start token match.
+      [ -z "$self_pid" ] || [ "$evidence" = "alive $OWNER_PID $OWNER_START" ] || return 0
+      ;;
+  esac
   for f in "$RUN_DIR"/cc-instance.*; do
     [ -f "$f" ] && [ ! -L "$f" ] || continue
     pid="${f##*.}"

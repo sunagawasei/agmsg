@@ -871,16 +871,27 @@ for (const receipt of [true, false]) {
 }
 
 for (const kind of ['archived', 'no_rollout']) {
-  test(`queue CLI owns thread classification and retries next poll: ${kind}`, async (t) => {
+  test(`a failed queue write is retried after a doubling delay: ${kind}`, async (t) => {
     const { options, db } = executableFixture(t);
-    let calls = 0;
-    const channel = createCodexQueueChannel({ ...options, executable: process.execPath,
+    let calls = 0, clock = Date.parse('2026-09-01T00:00:00Z'), thread;
+    const session = options.readSession();
+    const channel = createCodexQueueChannel({ ...options, executable: process.execPath, now: () => clock,
+      readSession: () => ({ ...session, record: { ...session.record, thread: thread ?? session.record.thread } }),
       queue: async request => { calls++; request.onChildStart(4242); return { kind }; },
     });
     await channel.pollOnce();
     assert.equal(db.prepare('SELECT reason FROM beta_codex_seat').get().reason, kind === 'archived' ? 'thread_archived' : 'codex_home_mismatch');
     await channel.pollOnce();
-    assert.equal(calls, 2);
+    assert.equal(calls, 1, 'within the delay');
+    clock += 10_000;
+    await channel.pollOnce();
+    assert.equal(calls, 2, 'after the delay');
+    clock += 10_000;
+    await channel.pollOnce();
+    assert.equal(calls, 2, 'the delay doubled');
+    thread = '11111111-2222-4333-8444-555555555555';
+    await channel.pollOnce();
+    assert.equal(calls, 3, 'a new thread retries at once');
     await channel.stop();
   });
 }

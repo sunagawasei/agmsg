@@ -98,6 +98,7 @@ agmsg_claude_bridge_running() {
 agmsg_spawn_headless() {
   local run_dir="$SKILL_DIR/run" storage_dir worker_home
   agmsg_pending_spawn_owner_capture
+  agmsg_worker_owner_claim "$TEAM" || die "cannot record the owner of '$TEAM'"
   storage_dir="$(agmsg_storage_dir)"
   worker_home="$SKILL_DIR/db/claude-worker-home"
 

@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Headless session-team workers exit when their session is gone or after `spawn.idle_timeout` seconds of inactivity (default 1800, `0` disables); run `ensure-codex.sh` / `ensure-headless.sh` before sending to start them again (ADR 0010)
+- The default watch-once poll interval is 5 seconds, and claude-code watch-once resolves its subscription every 30 seconds instead of on every poll
+- agmsgd retries a thread the Codex queue rejected with a delay that doubles up to 10 minutes; new mail or a new thread retries at once
+
 ## [1.7.0] - 2026-10-27
 
 This release adds plugins from GitHub: `agmsg plugin install <owner>/<repo>` adds a third-party ext-tool, terminal or agent type after showing you every file it can run (and, in chat, offering to have the agent read them first), and keeps it pinned to the commit you approved. It also hardens remote sync against compressed responses from a sync server (CVE-2026-111497); if you use remote sync, update.

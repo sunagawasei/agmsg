@@ -42,11 +42,19 @@ agmsg_session_bridge_pid_state() {
 # placement, live inflight. Echo the reason and return 0 to veto. $2 = readonly:
 # replace the inflight reap (which deletes dead records and sends
 # bridge-error/outbox messages) by "any inflight record vetoes", for dry-runs.
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/worker-lifecycle.sh"
 _agmsg_retention_veto_live() {
   local team="$1" readonly="${2:-}" rec line placement pid live_pid="" unverified=0
   if agmsg_instance_alive "${team#s-}" 2>/dev/null; then
     printf 'bare-owner-alive'; return 0
   fi
+  # A worktree without agmsg hooks has no cc-instance; the owner evidence that
+  # ensure-headless writes is then the only proof the session is still there.
+  case "$(agmsg_worker_owner_state "$team")" in
+    "alive "*) printf 'owner-alive'; return 0 ;;
+    unknown) printf 'owner-unknown'; return 0 ;;
+  esac
   for rec in "$RUN_DIR/spawn.${team}__"*; do
     [ -f "$rec" ] || continue
     line=""
@@ -286,6 +294,7 @@ _agmsg_reap_run_files() {
   rm -f "$run/cursor-bridge.$team".* 2>/dev/null || true
   rm -f "$run/spawn.$team"__* 2>/dev/null || true
   rm -f "$run/pending-teardown.$team"__* 2>/dev/null || true
+  rm -f "$run/owner.$team" "$run/activity.$team" "$run/stopping.$team".* "$run/busy.$team".* 2>/dev/null || true
   rm -rf "$run/placement.$team"__*.lock 2>/dev/null || true
   # A leftover outbox would be retried for a team that no longer exists.
   rm -rf "$run/inflight-outbox.$(_actas_lock_encode "$team")="* 2>/dev/null || true

@@ -216,9 +216,15 @@ export function readUnreadSnapshot(db, team, agent, encodedCursor = "") {
         AND NOT EXISTS (SELECT 1 FROM events e2 WHERE e2.legacy_id=m.id AND e2.seq>0)
       LIMIT 1
     `).get(team, agent, cursor.legacyId, legacyTip, agent);
+    // The newest mail addressed to this seat alone; upTo moves on any team's mail.
+    const newest = db.prepare(`
+      SELECT COALESCE((SELECT MAX(seq) FROM events WHERE type='message_sent' AND team=? AND to_agent=?), 0) || ':'
+        || COALESCE((SELECT MAX(id) FROM messages WHERE team=? AND to_agent=?), 0) AS n
+    `).get(team, agent, team, agent).n;
     db.exec("COMMIT;");
     return {
       state: "ok",
+      newest,
       unread: Boolean(eventUnread || legacyUnread),
       upTo: JSON.stringify({ eventSeq: tip, legacyId: legacyTip }),
     };

@@ -12,7 +12,7 @@ ACTIVE_NAME=""
 TEAM_FILTER=""
 PAIR_FILTERS=""
 TIMEOUT="${AGMSG_WATCH_ONCE_TIMEOUT:-300}"
-INTERVAL="${AGMSG_WATCH_ONCE_INTERVAL:-2}"
+INTERVAL="${AGMSG_WATCH_ONCE_INTERVAL:-5}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -49,9 +49,11 @@ PROJECT_PATH="$(agmsg_resolve_project "$PROJECT_PATH" "$AGENT_TYPE")"
 DB="$(agmsg_db_path)"
 deadline=$(( $(date +%s) + TIMEOUT ))
 
-while true; do
-  # Re-resolve on every poll so an actas transfer immediately removes a pair
-  # from this bridge before the next pending result can wake it.
+# Resolving the subscription forks several processes, so the pair list is reused
+# for PAIRS_TTL seconds. A pending result is only reported after a fresh resolve,
+# so an actas transfer still removes a pair before it can wake this bridge.
+PAIRS_TTL=30
+resolve_pairs() {
   PAIRS="$(agmsg_claude_code_eligible_pairs \
     "$PROJECT_PATH" "$AGENT_TYPE" "$TEAM_FILTER" "$ACTIVE_NAME" "$PAIR_FILTERS")" \
     || exit 1
@@ -59,18 +61,32 @@ while true; do
     echo "claude-code watch-once: no available subscription for project=$PROJECT_PATH type=$AGENT_TYPE name=${ACTIVE_NAME:-*} team=${TEAM_FILTER:-*}" >&2
     exit 1
   fi
-
   WHERE_PAIRS="$(agmsg_subscription_where "$PAIRS")"
-  if [ -f "$DB" ]; then
-    row="$(agmsg_sqlite -separator $'\t' "$DB" "
-      SELECT COUNT(*), COALESCE(MAX(id), 0)
-      FROM messages
-      WHERE read_at IS NULL AND ($WHERE_PAIRS);
-    " 2>/dev/null || true)"
-    count="${row%%$'\t'*}"
-    max_id="${row#*$'\t'}"
-    case "$count" in ''|*[!0-9]*) count=0 ;; esac
-    case "$max_id" in ''|*[!0-9]*) max_id=0 ;; esac
+  resolved_at=$SECONDS
+}
+
+query_pending() {
+  count=0
+  max_id=0
+  [ -f "$DB" ] || return 0
+  row="$(agmsg_sqlite -separator $'\t' "$DB" "
+    SELECT COUNT(*), COALESCE(MAX(id), 0)
+    FROM messages
+    WHERE read_at IS NULL AND ($WHERE_PAIRS);
+  " 2>/dev/null || true)"
+  count="${row%%$'\t'*}"
+  max_id="${row#*$'\t'}"
+  case "$count" in ''|*[!0-9]*) count=0 ;; esac
+  case "$max_id" in ''|*[!0-9]*) max_id=0 ;; esac
+}
+
+resolve_pairs
+while true; do
+  [ $((SECONDS - resolved_at)) -lt "$PAIRS_TTL" ] || resolve_pairs
+  query_pending
+  if [ "$count" -gt 0 ]; then
+    resolve_pairs
+    query_pending
     if [ "$count" -gt 0 ]; then
       printf 'status=pending count=%s max_id=%s\n' "$count" "$max_id"
       exit 0
