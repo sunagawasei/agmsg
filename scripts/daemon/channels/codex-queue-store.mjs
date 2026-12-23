@@ -5,6 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
+const NOTIFIED_QUEUE_ROW = `state = 'confirmed' OR queue_item_id IS NOT NULL
+  OR CASE WHEN json_valid(children) THEN json_extract(children, '$.result') END = 'queued'`;
+
 export const CODEX_CHANNEL_SCHEMA = `
 CREATE TABLE IF NOT EXISTS beta_codex_queue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -22,6 +25,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS beta_codex_queue_one_pending
   ON beta_codex_queue(seat) WHERE state = 'pending';
 CREATE INDEX IF NOT EXISTS beta_codex_queue_latest
   ON beta_codex_queue(seat, id DESC);
+CREATE INDEX IF NOT EXISTS beta_codex_queue_latest_notified
+  ON beta_codex_queue(seat, id DESC) WHERE ${NOTIFIED_QUEUE_ROW};
 CREATE TABLE IF NOT EXISTS beta_codex_seat (
   seat TEXT PRIMARY KEY,
   thread TEXT,
@@ -44,6 +49,15 @@ export function ensureCodexChannelSchema(db) {
     throw error;
   }
 }
+
+export function latestNotifiedCursor(db, seat) {
+  const row = db.prepare(`
+    SELECT up_to FROM beta_codex_queue WHERE seat = ? AND (${NOTIFIED_QUEUE_ROW})
+    ORDER BY id DESC LIMIT 1
+  `).get(seat);
+  return row?.up_to ?? "";
+}
+
 function readJson(path) {
   try {
     const stat = lstatSync(path);
