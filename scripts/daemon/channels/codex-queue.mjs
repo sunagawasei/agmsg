@@ -11,6 +11,7 @@ import { logLine } from "../log.mjs";
 import { optedOutOfAgmsgd } from "./delivery-choice.mjs";
 import { withImmediateTransaction } from "../db.mjs";
 import {
+  latestNotifiedCursor,
   listCodexRegistrations,
   messageStorePath,
   openMessageStore,
@@ -29,6 +30,7 @@ import { captureProcessGroup, observeProcessGroup, processStartWitness } from ".
 import { checkWindowsCodexQueueGate } from "./windows-codex-queue.mjs";
 
 const QUEUE_TIMEOUT_MS = 10_000;
+const MISSING_ROLLOUT_RETRY_MS = 60_000;
 const QUEUE_RETRY_MIN_MS = 10_000;
 const QUEUE_RETRY_MAX_MS = 10 * 60_000;
 
@@ -86,12 +88,17 @@ function pendingSeats(db) {
   return seats;
 }
 
-function latestNotifiedCursor(db, seat) {
-  const row = db.prepare(`
-    SELECT up_to FROM beta_codex_queue WHERE seat = ? AND (state = 'confirmed' OR queue_item_id IS NOT NULL OR CASE WHEN json_valid(children) THEN json_extract(children, '$.result') END = 'queued')
-    ORDER BY id DESC LIMIT 1
+function deferMissingRolloutRetry(db, seat, record, now) {
+  // Reuse the latest attempt so a daemon restart keeps the same retry window.
+  const last = db.prepare(`
+    SELECT thread, codex_home, state, created_at,
+      CASE WHEN json_valid(children) THEN json_extract(children, '$.result') END AS result
+    FROM beta_codex_queue WHERE seat = ? ORDER BY id DESC LIMIT 1
   `).get(seat);
-  return row?.up_to ?? "";
+  if (last?.state !== "expired" || last.result !== "no_rollout" ||
+      last.thread !== record.thread || last.codex_home !== record.codex_home) return false;
+  const age = now() - Date.parse(last.created_at);
+  return age >= 0 && age < MISSING_ROLLOUT_RETRY_MS;
 }
 
 function saveSeat(db, { seat, thread = null, codexHome = null, state, reason = "" }, now) {
@@ -497,7 +504,6 @@ export function createCodexQueueChannel({
       try { store.close(); } catch { /* keep the read result */ }
     }
 
-    const nonce = newNonce();
     // The queue CLI owns thread classification; no rollout/queue DB read gates
     // acceptance or the next unread snapshot.
     const classification = classifyCodexSeat({ roleSession: record, bridgeState: "stopped" });
@@ -513,6 +519,11 @@ export function createCodexQueueChannel({
       saveSeat(db, { seat, thread: record.thread, codexHome: record.codex_home, state: "addressable", reason: bridge.reason }, now);
       return;
     }
+    if (deferMissingRolloutRetry(db, seat, record, now)) {
+      saveSeat(db, { seat, thread: record.thread, codexHome: record.codex_home, state: "blocked", reason: "codex_home_mismatch" }, now);
+      return;
+    }
+    const nonce = newNonce();
 
     // A thread the queue CLI rejected (archived, no rollout) is retried with a doubling delay;
     // new mail for the seat or a new thread retries at once.

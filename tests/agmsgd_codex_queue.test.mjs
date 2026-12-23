@@ -19,6 +19,7 @@ import {
 import {
   CODEX_CHANNEL_SCHEMA,
   ensureCodexChannelSchema,
+  latestNotifiedCursor,
   listCodexRegistrations,
   messageStorePath,
   readRoleSession,
@@ -732,6 +733,26 @@ test('a queue receipt advances the notified cursor without a queue DB or readabl
   await channel.stop();
 });
 
+test('the latest notified cursor includes historical receipts and excludes failed attempts', (t) => {
+  const { db, options } = executableFixture(t);
+  const seat = '["test","alice"]';
+  const insert = db.prepare(`INSERT INTO beta_codex_queue (seat, codex_home, thread, up_to, nonce,
+    state, queue_item_id, children, created_at) VALUES (?, ?, ?, ?, 'fixture', ?, ?, ?, '2026-09-01T00:00:00Z')`);
+  const put = (cursor, state, receipt, children, key = seat) =>
+    insert.run(key, options.readSession().record.codex_home, thread, cursor, state, receipt, children);
+
+  assert.equal(latestNotifiedCursor(db, seat), '');
+  put('confirmed', 'confirmed', null, 'incomplete');
+  assert.equal(latestNotifiedCursor(db, seat), 'confirmed');
+  put('receipt', 'expired', itemId, '{broken');
+  assert.equal(latestNotifiedCursor(db, seat), 'receipt');
+  put('legacy', 'expired', null, '{"result":"queued"}');
+  put('failed', 'expired', null, '{"result":"no_rollout"}');
+  put('malformed', 'expired', null, '{broken');
+  put('other-seat', 'confirmed', itemId, '{}', '["test","bob"]');
+  assert.equal(latestNotifiedCursor(db, seat), 'legacy');
+});
+
 for (const platform of ['linux', 'darwin', 'win32']) {
   for (const children of ['incomplete', '{broken', JSON.stringify({ state: 'complete', pgid: 4242, witness: 'old', boot_id: 'test' }), JSON.stringify({ state: 'unreadable', reason: 'child_record_failed' })]) {
     test(`every unresolved ${platform} child reservation has a lifetime bound: ${children}`, async (t) => {
@@ -870,7 +891,8 @@ for (const receipt of [true, false]) {
   });
 }
 
-for (const kind of ['archived', 'no_rollout']) {
+// no_rollout also waits out the persisted 60s deferral, tested below.
+for (const kind of ['archived']) {
   test(`a failed queue write is retried after a doubling delay: ${kind}`, async (t) => {
     const { options, db } = executableFixture(t);
     let calls = 0, clock = Date.parse('2026-09-01T00:00:00Z'), thread;
@@ -892,6 +914,70 @@ for (const kind of ['archived', 'no_rollout']) {
     thread = '11111111-2222-4333-8444-555555555555';
     await channel.pollOnce();
     assert.equal(calls, 3, 'a new thread retries at once');
+    await channel.stop();
+  });
+}
+
+test('missing rollout defers retries across restart and reports failure and recovery once', async (t) => {
+  const { options, db } = executableFixture(t);
+  const logs = [];
+  const clock = Date.parse('2026-09-01T00:00:00Z');
+  let now = clock;
+  let calls = 0;
+  const settings = { ...options, executable: process.execPath, now: () => now,
+    readSnapshot: (_store, _team, _agent, cursor) => ({ unread: cursor === '', upTo: '{}' }),
+    queue: async request => {
+      request.onChildStart(4242);
+      if (++calls === 1) return { kind: 'no_rollout', reason: 'thread_rollout_not_found' };
+      return { kind: 'queued', queueItemId: itemId };
+    },
+    log: line => logs.push(JSON.parse(line)),
+  };
+  let channel = createCodexQueueChannel(settings);
+  const reason = () => db.prepare('SELECT reason FROM beta_codex_seat').get().reason;
+  await channel.pollOnce();
+  assert.equal(reason(), 'codex_home_mismatch');
+  assert.equal(latestNotifiedCursor(db, '["test","alice"]'), '');
+  const failed = logs.length;
+  await channel.stop();
+
+  channel = createCodexQueueChannel(settings);
+  now = clock + 59_999;
+  await channel.pollOnce();
+  assert.equal(calls, 1);
+  assert.equal(reason(), 'codex_home_mismatch');
+  assert.equal(logs.length, failed);
+
+  now = clock + 60_000;
+  await channel.pollOnce();
+  await channel.pollOnce();
+  assert.equal(calls, 2);
+  assert.equal(reason(), '');
+  assert.deepEqual(logs.filter(row => row.event === 'seat_state').map(row => row.state), ['blocked', 'addressable']);
+  for (const event of ['failed', 'expired', 'sent']) assert.equal(logs.filter(row => row.event === event).length, 1, event);
+  await channel.stop();
+});
+
+for (const field of ['thread', 'codex_home']) {
+  test(`changing ${field} clears the missing rollout retry delay`, async (t) => {
+    const { options, db } = executableFixture(t);
+    const calls = [];
+    const record = options.readSession().record;
+    const channel = createCodexQueueChannel({ ...options, executable: process.execPath,
+      readSession: () => ({ state: 'present', record }),
+      queue: async request => {
+        calls.push([request.thread, request.codexHome]);
+        request.onChildStart(4242);
+        if (calls.length === 1) return { kind: 'no_rollout', reason: 'thread_rollout_not_found' };
+        return { kind: 'queued', queueItemId: itemId };
+      },
+    });
+    await channel.pollOnce();
+    assert.equal(db.prepare('SELECT reason FROM beta_codex_seat').get().reason, 'codex_home_mismatch');
+    record[field] = field === 'thread' ? notYetVisibleItemId : path.join(options.installRoot, 'new-profile');
+    await channel.pollOnce();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], [record.thread, record.codex_home]);
     await channel.stop();
   });
 }
